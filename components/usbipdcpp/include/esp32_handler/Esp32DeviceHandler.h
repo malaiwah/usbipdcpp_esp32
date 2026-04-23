@@ -47,7 +47,7 @@ namespace usbipdcpp
             device_removed_ = true;
         }
 
-        // ========== transfer_handle 操作覆盖实现 ==========
+        // ========== transfer_handle operation overrides ==========
         void* alloc_transfer_handle(std::size_t buffer_length, int num_iso_packets, const UsbIpHeaderBasic& header, const SetupPacket& setup_packet) override;
         void* get_transfer_buffer(void* transfer_handle) override;
         std::size_t get_actual_length(void* transfer_handle) override;
@@ -81,11 +81,11 @@ namespace usbipdcpp
         void cancel_all_transfer();
         void cancel_endpoint_all_transfers(uint8_t bEndpointAddress);
 
-        //防止还没结束恢复端点状态就重新提交导致状态错误
+        // Prevents resubmitting before endpoint state recovery finishes, which would lead to wrong state
         std::shared_mutex endpoint_cancellation_mutex;
 
         /**
-         * @brief 发生错误代表没成功传输，设备未收到消息
+         * @brief An error means the transfer did not succeed and the device did not receive the message
          * @param setup_packet
          * @return
          */
@@ -97,11 +97,11 @@ namespace usbipdcpp
         int tweak_reset_device_cmd(const SetupPacket& setup_packet);
 
         /**
-         * @brief 处理特殊控制请求
+         * @brief Handle special control requests
          * @param setup_packet
-         * @return -1: 不需要 tweak，应该提交 transfer
-         *          0: tweak 成功，不需要提交 transfer
-         *         >0: tweak 失败（esp 错误码），不需要提交 transfer
+         * @return -1: no tweak needed, should submit transfer
+         *          0: tweak succeeded, no transfer submission needed
+         *         >0: tweak failed (esp error code), no transfer submission needed
          */
         int tweak_special_requests(const SetupPacket& setup_packet);
 
@@ -116,21 +116,21 @@ namespace usbipdcpp
             std::uint32_t seqnum;
             usb_transfer_type_t transfer_type;
             bool is_out;
-            std::uint32_t original_transfer_buffer_length = 0;  // 保存原始请求长度
-            TransferHandle transfer;  // 拥有 transfer 的所有权
+            std::uint32_t original_transfer_buffer_length = 0;  // Saves original requested length
+            TransferHandle transfer;  // Owns the transfer
         };
 
         static void transfer_callback(usb_transfer_t* trx);
 
-        // 对象池：64个
+        // Object pool: 64 entries
         using CallbackArgsPool = ObjectPool<esp32_callback_args, 64, true>;
         CallbackArgsPool callback_args_pool_;
 
-        // 用于等待所有传输完成
+        // Used to wait for all transfers to complete
         std::mutex transfer_complete_mutex_;
         std::condition_variable transfer_complete_cv_;
 
-        // 分段锁传输追踪器
+        // Sharded-lock transfer tracker
         ConcurrentTransferTracker<usb_transfer_t*> transfer_tracker_;
 
         static const char* TAG;
@@ -143,7 +143,7 @@ namespace usbipdcpp
 
         std::atomic_bool device_removed_ = false;
 
-        // 端点 MPS 查找表：端点地址 -> max_packet_size
+        // Endpoint MPS lookup table: endpoint address -> max_packet_size
         std::unordered_map<std::uint8_t, std::uint16_t> endpoint_mps_map_;
     };
 }

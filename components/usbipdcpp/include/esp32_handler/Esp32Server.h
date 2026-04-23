@@ -34,7 +34,7 @@ namespace usbipdcpp
 
         std::atomic<bool> should_exit_client_event_thread = false;
 
-        //不可在这个线程发送网络包
+        // Do not send network packets from this thread
         std::thread client_event_thread;
 
         std::map<std::uint8_t, usb_device_handle_t> host_devices;
