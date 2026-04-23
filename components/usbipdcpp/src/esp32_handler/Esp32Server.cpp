@@ -58,11 +58,11 @@ void usbipdcpp::Esp32Server::client_event_callback(const usb_host_client_event_m
         const usb_config_desc_t *active_config_desc = nullptr;
         auto err = usb_host_get_active_config_descriptor(event_msg->dev_gone.dev_hdl, &active_config_desc);
         if (err == ESP_OK) {
-            spdlog::info("尝试释放{}的所有接口", static_cast<void *>(event_msg->dev_gone.dev_hdl));
+            spdlog::info("Releasing all interfaces of {}", static_cast<void *>(event_msg->dev_gone.dev_hdl));
             for (int intf_i = 0; intf_i < active_config_desc->bNumInterfaces; intf_i++) {
                 err = usb_host_interface_release(this_server->host_client_handle, event_msg->dev_gone.dev_hdl, intf_i);
                 if (err != ESP_OK) {
-                    SPDLOG_ERROR("释放设备接口时出错: {}", esp_err_to_name(err));
+                    SPDLOG_ERROR("Error releasing device interface: {}", esp_err_to_name(err));
                 }
             }
 
@@ -73,11 +73,11 @@ void usbipdcpp::Esp32Server::client_event_callback(const usb_host_client_event_m
                              esp_err_to_name(err));
             }
             else {
-                spdlog::info("成功关闭device句柄{}", static_cast<void *>(event_msg->dev_gone.dev_hdl));
+                spdlog::info("Closed device handle {}", static_cast<void *>(event_msg->dev_gone.dev_hdl));
             }
         }
         else {
-            SPDLOG_ERROR("无法获取设备活动配置描述符：{}", esp_err_to_name(err));
+            SPDLOG_ERROR("Failed to get active device config descriptor: {}", esp_err_to_name(err));
         }
 
     }
@@ -87,36 +87,36 @@ void usbipdcpp::Esp32Server::bind_host_device(usb_device_handle_t dev) {
     usb_device_info_t dev_info;
     auto err = usb_host_device_info(dev, &dev_info);
     if (err != ESP_OK) {
-        spdlog::warn("无法获取设备信息，忽略这个设备：{}", esp_err_to_name(err));
+        spdlog::warn("Failed to get device info, ignoring this device: {}", esp_err_to_name(err));
         return;
     }
 
     const usb_device_desc_t *device_descriptor = nullptr;
     err = usb_host_get_device_descriptor(dev, &device_descriptor);
     if (err != ESP_OK) {
-        spdlog::warn("无法获取设备描述符，忽略这个设备：{}", esp_err_to_name(err));
+        spdlog::warn("Failed to get device descriptor, ignoring this device: {}", esp_err_to_name(err));
         return;
     }
 
     const usb_config_desc_t *active_config_desc = nullptr;
     err = usb_host_get_active_config_descriptor(dev, &active_config_desc);
     if (err) {
-        spdlog::warn("无法获取设备当前的配置描述符，忽略这个设备：{}", esp_err_to_name(err));
+        spdlog::warn("Failed to get active config descriptor, ignoring this device: {}", esp_err_to_name(err));
         return;
     }
 
-    SPDLOG_DEBUG("该设备有{}个interface", active_config_desc->bNumInterfaces);
+    SPDLOG_DEBUG("Device has {} interface(s)", active_config_desc->bNumInterfaces);
     std::vector<UsbInterface> interfaces;
     for (auto intf_i = 0; intf_i < active_config_desc->bNumInterfaces; intf_i++) {
         [[maybe_unused]] auto alter_setting_num = usb_parse_interface_number_of_alternate(active_config_desc, intf_i);
-        SPDLOG_DEBUG("第{}个interface有{}个altsetting", intf_i, alter_setting_num);
+        SPDLOG_DEBUG("Interface {} has {} altsetting(s)", intf_i, alter_setting_num);
 
         int intf_offset;
         auto intf_desc = usb_parse_interface_descriptor(active_config_desc, intf_i, 0, &intf_offset);
-        //只使用第一个alsetting
+        // Only use the first altsetting
         err = usb_host_interface_claim(host_client_handle, dev, intf_i, 0);
         if (err != ESP_OK) {
-            SPDLOG_ERROR("无法声明接口{}：{}", intf_i, esp_err_to_name(err));
+            SPDLOG_ERROR("Failed to claim interface {}: {}", intf_i, esp_err_to_name(err));
             return;
         }
 
@@ -140,7 +140,7 @@ void usbipdcpp::Esp32Server::bind_host_device(usb_device_handle_t dev) {
                         intf_desc->bInterfaceProtocol,
                         std::move(endpoints)
                 }
-                //直接全用libusb控制，不用走端口
+                // Handle everything through libusb directly, bypassing endpoints
                 // .with_handler<LibusbInterfaceHandler>()
                 );
     }
@@ -176,7 +176,7 @@ void usbipdcpp::Esp32Server::unbind_host_device(usb_device_handle_t dev) {
     usb_device_info_t dev_info;
     auto err = usb_host_device_info(dev, &dev_info);
     if (err != ESP_OK) {
-        spdlog::error("无法获取设备信息：{}", esp_err_to_name(err));
+        spdlog::error("Failed to get device info: {}", esp_err_to_name(err));
         return;
     }
     auto taregt_busid = esp32_get_device_busid(dev_info.dev_addr);
@@ -191,25 +191,25 @@ void usbipdcpp::Esp32Server::unbind_host_device(usb_device_handle_t dev) {
                     const usb_config_desc_t *active_config_desc = nullptr;
                     err = usb_host_get_active_config_descriptor(dev, &active_config_desc);
                     if (err != ESP_OK) {
-                        SPDLOG_ERROR("无法获取设备活动配置描述符：{}", esp_err_to_name(err));
+                        SPDLOG_ERROR("Failed to get active device config descriptor: {}", esp_err_to_name(err));
                         return;
                     }
                     for (int intf_i = 0; intf_i < active_config_desc->bNumInterfaces; intf_i++) {
                         err = usb_host_interface_release(host_client_handle, dev, intf_i);
                         if (err != ESP_OK) {
-                            SPDLOG_ERROR("释放设备接口时出错: {}", esp_err_to_name(err));
+                            SPDLOG_ERROR("Error releasing device interface: {}", esp_err_to_name(err));
                         }
                     }
                 }
                 server_available_devices.erase(i);
-                spdlog::info("成功取消绑定");
+                spdlog::info("Unbind succeeded");
                 return;
             }
         }
-        SPDLOG_WARN("可使用的设备中无目标设备");
+        SPDLOG_WARN("Target device not found in available devices");
 
         if (server.get_using_devices().contains(taregt_busid)) {
-            SPDLOG_WARN("正在使用的设备不支持解绑");
+            SPDLOG_WARN("Unbinding a device that is in use is not supported");
         }
     }
 }
@@ -217,12 +217,12 @@ void usbipdcpp::Esp32Server::unbind_host_device(usb_device_handle_t dev) {
 void usbipdcpp::Esp32Server::start(asio::ip::tcp::endpoint &ep) {
     server.start(ep);
     esp_pthread_cfg_t pthread_cfg = esp_pthread_get_default_config();
-    pthread_cfg.pin_to_core = 1; // 设置核心1
+    pthread_cfg.pin_to_core = 1; // Pin to core 1
     pthread_cfg.thread_name = "Esp32Server client_event_thread";
     esp_pthread_set_cfg(&pthread_cfg);
     client_event_thread = std::thread([this]() {
         try {
-            SPDLOG_INFO("启动一个client event handle的事件循环线程");
+            SPDLOG_INFO("Starting client event handler loop thread");
             while (!should_exit_client_event_thread) {
                 auto ret = usb_host_client_handle_events(host_client_handle,pdMS_TO_TICKS(10000));
                 if (ret == ESP_OK) [[likely]]
@@ -232,11 +232,11 @@ void usbipdcpp::Esp32Server::start(asio::ip::tcp::endpoint &ep) {
                     continue;
                 }
                 else [[unlikely]] {
-                    SPDLOG_ERROR("usb_host_client_handle_events发生错误：{}", esp_err_to_name(ret));
+                    SPDLOG_ERROR("usb_host_client_handle_events error: {}", esp_err_to_name(ret));
                     break;
                 }
             }
-            SPDLOG_TRACE("退出client event事件循环");
+            SPDLOG_TRACE("Exiting client event loop");
         } catch (const std::exception &e) {
             SPDLOG_ERROR("An unexpected exception occurs in client event handle thread: {}", e.what());
             std::exit(1);
@@ -258,13 +258,13 @@ void usbipdcpp::Esp32Server::stop() {
                 const usb_config_desc_t *active_config_desc;
                 auto err = usb_host_get_active_config_descriptor(device, &active_config_desc);
                 if (err != ESP_OK) {
-                    SPDLOG_ERROR("无法获取活动配置描述符：{}", esp_err_to_name(err));
+                    SPDLOG_ERROR("Failed to get active config descriptor: {}", esp_err_to_name(err));
                     continue;
                 }
                 for (int intf_i = 0; intf_i < active_config_desc->bNumInterfaces; intf_i++) {
                     err = usb_host_interface_release(host_client_handle, device, intf_i);
                     if (err) {
-                        SPDLOG_ERROR("释放设备接口{}时出错: {}", intf_i, esp_err_to_name(err));
+                        SPDLOG_ERROR("Error releasing device interface {}: {}", intf_i, esp_err_to_name(err));
                     }
                 }
             }
@@ -276,13 +276,13 @@ void usbipdcpp::Esp32Server::stop() {
                 const usb_config_desc_t *active_config_desc;
                 auto err = usb_host_get_active_config_descriptor(device, &active_config_desc);
                 if (err != ESP_OK) {
-                    SPDLOG_ERROR("无法获取活动配置描述符：{}", esp_err_to_name(err));
+                    SPDLOG_ERROR("Failed to get active config descriptor: {}", esp_err_to_name(err));
                     continue;
                 }
                 for (int intf_i = 0; intf_i < active_config_desc->bNumInterfaces; intf_i++) {
                     err = usb_host_interface_release(host_client_handle, device, intf_i);
                     if (err) {
-                        SPDLOG_ERROR("释放设备接口{}时出错: {}", intf_i, esp_err_to_name(err));
+                        SPDLOG_ERROR("Error releasing device interface {}: {}", intf_i, esp_err_to_name(err));
                     }
                 }
             }
@@ -291,9 +291,9 @@ void usbipdcpp::Esp32Server::stop() {
 
     should_exit_client_event_thread = true;
     usb_host_client_unblock(host_client_handle);
-    spdlog::info("等待client handle事件线程结束");
+    spdlog::info("Waiting for client handle event thread to finish");
     client_event_thread.join();
-    spdlog::info("client handle事件线程结束");
+    spdlog::info("Client handle event thread finished");
 }
 
 usbipdcpp::Esp32Server::~Esp32Server() {
@@ -322,28 +322,28 @@ void usbipdcpp::Esp32Server::remove_gone_device(usb_device_handle_t dev) {
     if (find_ret != host_devices.end()) {
         auto address = find_ret->first;
         host_devices.erase(find_ret);
-        SPDLOG_TRACE("成功从所有设备中移除拔除的设备");
+        SPDLOG_TRACE("Removed unplugged device from all devices");
         auto target_busid = esp32_get_device_busid(address);
 
         std::lock_guard lock2(server.get_devices_mutex());
         auto &server_available_devices = server.get_available_devices();
         for (auto i = server_available_devices.begin(); i != server_available_devices.end(); ++i) {
             if ((*i)->busid == target_busid) {
-                // 此处可以删除设备，因为此时因其还处于可用设备，因此没有session正在处理这个设备
+                // Safe to delete here: the device is still in available devices, so no session is processing it
                 server_available_devices.erase(i);
-                spdlog::info("从可用设备中移除目标设备");
+                spdlog::info("Removed target device from available devices");
                 return;
             }
         }
-        SPDLOG_WARN("可使用的设备中无目标设备");
+        SPDLOG_WARN("Target device not found in available devices");
         auto &server_using_devices = server.get_using_devices();
         for (auto i = server_using_devices.begin(); i != server_using_devices.end(); ++i) {
             if (i->first == target_busid) {
                 if (auto handler = i->second->handler) {
-                    // 通过 AbstDeviceHandler 接口通知
+                    // Notify via the AbstDeviceHandler interface
                     handler->on_device_removed();
-                    // 强制关闭 Session
-                    SPDLOG_WARN("正在使用的设备被拔出，强制关闭 Session: {}", target_busid);
+                    // Force-close the Session
+                    SPDLOG_WARN("In-use device was unplugged, forcing Session close: {}", target_busid);
                     handler->trigger_session_stop();
                 }
                 return;
