@@ -93,7 +93,7 @@ void start_always_try_connecting_to_wifi() {
 
     esp_pthread_cfg_t pthread_cfg = esp_pthread_get_default_config();
     pthread_cfg.prio = 10;
-    pthread_cfg.pin_to_core = 1; // 设置核心1
+    pthread_cfg.pin_to_core = 1; // Pin to core 1
     pthread_cfg.thread_name = "wifi_connect_thread";
     esp_pthread_set_cfg(&pthread_cfg);
     wifi_connect_thread = std::thread([]() {
@@ -130,7 +130,7 @@ void init_usb_host() {
 
     esp_pthread_cfg_t cfg = esp_pthread_get_default_config();
     cfg.prio = 10;
-    cfg.pin_to_core = 1; // 设置核心1
+    cfg.pin_to_core = 1; // Pin to core 1
     cfg.thread_name = "usb_host_event_thread";
     cfg.stack_size = 4096;
     esp_pthread_set_cfg(&cfg);
@@ -174,7 +174,7 @@ void init_all() {
         ret = nvs_flash_init();
     }
     ESP_ERROR_CHECK(ret);
-    ESP_LOGI(TAG, "初始化nvs结束");
+    ESP_LOGI(TAG, "NVS init complete");
 
     if (CONFIG_LOG_MAXIMUM_LEVEL > CONFIG_LOG_DEFAULT_LEVEL) {
         /* If you only want to open more logs in the wifi module, you need to make the max level greater than the default level,
@@ -201,7 +201,7 @@ asio::awaitable<void> handle_connection(asio::ip::tcp::socket &&socket) {
         }
     }
     std::error_code ignore_ec;
-    ESP_LOGI(TAG, "尝试关闭socket");
+    ESP_LOGI(TAG, "Closing socket");
     socket.shutdown(asio::ip::tcp::socket::shutdown_both, ignore_ec);
     socket.close(ignore_ec);
 
@@ -211,11 +211,11 @@ asio::awaitable<void> handle_connection(asio::ip::tcp::socket &&socket) {
 using namespace usbipdcpp;
 
 int thread_main() {
-    ESP_LOGI(TAG, "初始化所有设备");
+    ESP_LOGI(TAG, "Initializing all devices");
     init_all();
 
-    ESP_LOGI(TAG, "连接wifi ssid:%s", wifi_ssid);
-    ESP_LOGI(TAG, "连接wifi password:%s", wifi_passwd);
+    ESP_LOGI(TAG, "WiFi ssid:%s", wifi_ssid);
+    ESP_LOGI(TAG, "WiFi password:%s", wifi_passwd);
 
     spdlog::set_level(spdlog::level::trace);
 
@@ -296,7 +296,7 @@ int thread_main() {
 
 extern "C" void app_main(void) {
     std::thread main_thread([&]() {
-        ESP_LOGI(TAG, "启动主线程main函数");
+        ESP_LOGI(TAG, "Starting main thread");
         thread_main();
     });
     main_thread.join();
