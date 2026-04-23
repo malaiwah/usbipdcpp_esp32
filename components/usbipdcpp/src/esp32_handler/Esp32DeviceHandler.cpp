@@ -126,7 +126,44 @@ void usbipdcpp::Esp32DeviceHandler::on_new_connection(Session &current_session, 
     }
 }
 
+void usbipdcpp::Esp32DeviceHandler::diag_update_peak_concurrent() {
+    uint32_t current = static_cast<uint32_t>(transfer_tracker_.concurrent_count());
+    uint32_t peak = diag_.peak_concurrent.load(std::memory_order_relaxed);
+    while (current > peak &&
+           !diag_.peak_concurrent.compare_exchange_weak(peak, current,
+                                                        std::memory_order_relaxed)) {}
+}
+
+void usbipdcpp::Esp32DeviceHandler::diag_dump(const char *reason) {
+    uint32_t sctrl = diag_.submit_ctrl.load(std::memory_order_relaxed);
+    uint32_t sintr_in = diag_.submit_intr_in.load(std::memory_order_relaxed);
+    uint32_t sintr_out = diag_.submit_intr_out.load(std::memory_order_relaxed);
+    uint32_t sbulk = diag_.submit_bulk.load(std::memory_order_relaxed);
+    uint32_t siso = diag_.submit_iso.load(std::memory_order_relaxed);
+    uint32_t serr = diag_.submit_err.load(std::memory_order_relaxed);
+    uint32_t ok = diag_.cb_completed.load(std::memory_order_relaxed);
+    uint32_t e_err = diag_.cb_error.load(std::memory_order_relaxed);
+    uint32_t e_stall = diag_.cb_stall.load(std::memory_order_relaxed);
+    uint32_t e_cancel = diag_.cb_canceled.load(std::memory_order_relaxed);
+    uint32_t e_nodev = diag_.cb_no_device.load(std::memory_order_relaxed);
+    uint32_t e_to = diag_.cb_timed_out.load(std::memory_order_relaxed);
+    uint32_t e_ovf = diag_.cb_overflow.load(std::memory_order_relaxed);
+    uint32_t e_other = diag_.cb_other.load(std::memory_order_relaxed);
+    uint32_t resub = diag_.resubmit_attempt.load(std::memory_order_relaxed);
+    uint32_t resub_f = diag_.resubmit_fail.load(std::memory_order_relaxed);
+    uint32_t poolfb = diag_.pool_fallback.load(std::memory_order_relaxed);
+    uint32_t peak = diag_.peak_concurrent.load(std::memory_order_relaxed);
+    // Single-line summary (easier to grep / time-align with DEV_GONE)
+    SPDLOG_INFO("DIAG[{}] subs: ctrl={} iin={} iout={} bulk={} iso={} err={} | "
+                "cb: tot={} err={} stl={} cx={} nod={} to={} ovf={} oth={} | "
+                "resub={}/{} pool_fb={} peak={}",
+                reason, sctrl, sintr_in, sintr_out, sbulk, siso, serr,
+                ok, e_err, e_stall, e_cancel, e_nodev, e_to, e_ovf, e_other,
+                resub, resub_f, poolfb, peak);
+}
+
 void usbipdcpp::Esp32DeviceHandler::on_disconnection(error_code &ec) {
+    diag_dump("on_disconnection");
     all_transfer_should_stop = true;
 
     if (device_removed_) [[unlikely]] {
@@ -210,6 +247,7 @@ void usbipdcpp::Esp32DeviceHandler::handle_control_urb(
 
         auto *callback_args = callback_args_pool_.alloc();
         if (!callback_args) [[unlikely]] {
+            diag_.pool_fallback.fetch_add(1, std::memory_order_relaxed);
             callback_args = new esp32_callback_args{};
         }
         callback_args->handler = this;
@@ -227,12 +265,15 @@ void usbipdcpp::Esp32DeviceHandler::handle_control_urb(
         trx->flags = get_esp32_transfer_flags(transfer_flags);
 
         transfer_tracker_.register_transfer(seqnum, trx, ep.address);
+        diag_update_peak_concurrent();
+        diag_.submit_ctrl.fetch_add(1, std::memory_order_relaxed);
 
         LATENCY_TRACK(session->latency_tracker, seqnum,
                       "Esp32DeviceHandler::handle_control_urb usb_host_transfer_submit_control");
         esp_err_t err = usb_host_transfer_submit_control(host_client_handle, trx);
 
         if (err != ESP_OK) [[unlikely]] {
+            diag_.submit_err.fetch_add(1, std::memory_order_relaxed);
             SPDLOG_ERROR("控制传输给设备失败：{}", esp_err_to_name(err));
             transfer_tracker_.remove(seqnum);
             callback_args->transfer.reset();  // 提前释放
@@ -285,6 +326,7 @@ void usbipdcpp::Esp32DeviceHandler::handle_bulk_transfer(std::uint32_t seqnum, c
 
     auto *callback_args = callback_args_pool_.alloc();
     if (!callback_args) [[unlikely]] {
+        diag_.pool_fallback.fetch_add(1, std::memory_order_relaxed);
         callback_args = new esp32_callback_args{};
     }
     callback_args->handler = this;
@@ -308,12 +350,15 @@ void usbipdcpp::Esp32DeviceHandler::handle_bulk_transfer(std::uint32_t seqnum, c
     }
 
     transfer_tracker_.register_transfer(seqnum, trx, ep.address);
+    diag_update_peak_concurrent();
+    diag_.submit_bulk.fetch_add(1, std::memory_order_relaxed);
 
     LATENCY_TRACK(session->latency_tracker, seqnum,
                   "Esp32DeviceHandler::handle_bulk_transfer usb_host_transfer_submit");
     esp_err_t err = usb_host_transfer_submit(trx);
 
     if (err != ESP_OK) [[unlikely]] {
+        diag_.submit_err.fetch_add(1, std::memory_order_relaxed);
         SPDLOG_ERROR("块传输失败，{}", esp_err_to_name(err));
         transfer_tracker_.remove(seqnum);
         callback_args->transfer.reset();
@@ -359,6 +404,7 @@ void usbipdcpp::Esp32DeviceHandler::handle_interrupt_transfer(std::uint32_t seqn
 
     auto *callback_args = callback_args_pool_.alloc();
     if (!callback_args) [[unlikely]] {
+        diag_.pool_fallback.fetch_add(1, std::memory_order_relaxed);
         callback_args = new esp32_callback_args{};
     }
     callback_args->handler = this;
@@ -376,10 +422,17 @@ void usbipdcpp::Esp32DeviceHandler::handle_interrupt_transfer(std::uint32_t seqn
     trx->flags = get_esp32_transfer_flags(transfer_flags);
 
     transfer_tracker_.register_transfer(seqnum, trx, ep.address);
+    diag_update_peak_concurrent();
+    if (is_out) {
+        diag_.submit_intr_out.fetch_add(1, std::memory_order_relaxed);
+    } else {
+        diag_.submit_intr_in.fetch_add(1, std::memory_order_relaxed);
+    }
 
     esp_err_t err = usb_host_transfer_submit(trx);
 
     if (err != ESP_OK) [[unlikely]] {
+        diag_.submit_err.fetch_add(1, std::memory_order_relaxed);
         SPDLOG_ERROR("中断传输失败，{}", esp_err_to_name(err));
         transfer_tracker_.remove(seqnum);
         callback_args->transfer.reset();
@@ -416,6 +469,7 @@ void usbipdcpp::Esp32DeviceHandler::handle_isochronous_transfer(
 
     auto *callback_args = callback_args_pool_.alloc();
     if (!callback_args) [[unlikely]] {
+        diag_.pool_fallback.fetch_add(1, std::memory_order_relaxed);
         callback_args = new esp32_callback_args{};
     }
     callback_args->handler = this;
@@ -435,9 +489,12 @@ void usbipdcpp::Esp32DeviceHandler::handle_isochronous_transfer(
     // iso_packet_descriptors 已通过 set_iso_descriptor 设置到 trx 中
 
     transfer_tracker_.register_transfer(seqnum, trx, ep.address);
+    diag_update_peak_concurrent();
+    diag_.submit_iso.fetch_add(1, std::memory_order_relaxed);
 
     esp_err_t err = usb_host_transfer_submit(trx);
     if (err != ESP_OK) [[unlikely]] {
+        diag_.submit_err.fetch_add(1, std::memory_order_relaxed);
         SPDLOG_ERROR("同步传输失败，{}", esp_err_to_name(err));
         transfer_tracker_.remove(seqnum);
         callback_args->transfer.reset();
@@ -698,18 +755,34 @@ void usbipdcpp::Esp32DeviceHandler::transfer_callback(usb_transfer_t *trx) {
     }
 
     // status 检查
+    auto &diag = callback_arg->handler->diag_;
+    diag.cb_completed.fetch_add(1, std::memory_order_relaxed);
+
+    // periodic dump once per second at most, whichever callback gets there first
+    {
+        uint32_t now_s = esp_log_timestamp() / 1000;
+        uint32_t last = callback_arg->handler->last_dump_sec_.load(std::memory_order_relaxed);
+        if (now_s >= last + 1 &&
+            callback_arg->handler->last_dump_sec_.compare_exchange_strong(last, now_s)) {
+            callback_arg->handler->diag_dump("1Hz");
+        }
+    }
+
     switch (trx->status) {
         case USB_TRANSFER_STATUS_COMPLETED:
             /* OK */
             break;
         case USB_TRANSFER_STATUS_ERROR:
+            diag.cb_error.fetch_add(1, std::memory_order_relaxed);
             SPDLOG_ERROR("transfer error on endpoint {}", trx->bEndpointAddress);
             break;
         case USB_TRANSFER_STATUS_CANCELED: {
+            diag.cb_canceled.fetch_add(1, std::memory_order_relaxed);
             // ESP32 USB Host 取消端点传输时会取消该端点上所有传输
             // 如果不是被 unlink 的，需要重新提交，不移除 tracker 记录
             if (!is_unlinked) {
                 // 取消的不是自己，重新提交自己
+                diag.resubmit_attempt.fetch_add(1, std::memory_order_relaxed);
                 trx->status = USB_TRANSFER_STATUS_COMPLETED;
                 esp_err_t err;
                 {
@@ -724,6 +797,7 @@ void usbipdcpp::Esp32DeviceHandler::transfer_callback(usb_transfer_t *trx) {
                     }
                 }
                 if (err != ESP_OK) {
+                    diag.resubmit_fail.fetch_add(1, std::memory_order_relaxed);
                     SPDLOG_ERROR("seqnum为{}的传输重新提交失败：{}", callback_arg->seqnum, esp_err_to_name(err));
                     // 重新提交失败，需要从 tracker 移除
                     callback_arg->handler->transfer_tracker_.remove(callback_arg->seqnum);
@@ -742,13 +816,24 @@ void usbipdcpp::Esp32DeviceHandler::transfer_callback(usb_transfer_t *trx) {
             break;
         }
         case USB_TRANSFER_STATUS_STALL:
+            diag.cb_stall.fetch_add(1, std::memory_order_relaxed);
             SPDLOG_ERROR("endpoint {} is stalled", trx->bEndpointAddress);
             break;
         case USB_TRANSFER_STATUS_NO_DEVICE:
+            diag.cb_no_device.fetch_add(1, std::memory_order_relaxed);
             callback_arg->handler->device_removed_ = true;
             SPDLOG_INFO("device removed?");
             break;
+        case USB_TRANSFER_STATUS_TIMED_OUT:
+            diag.cb_timed_out.fetch_add(1, std::memory_order_relaxed);
+            SPDLOG_ERROR("transfer TIMED_OUT on endpoint {}", trx->bEndpointAddress);
+            break;
+        case USB_TRANSFER_STATUS_OVERFLOW:
+            diag.cb_overflow.fetch_add(1, std::memory_order_relaxed);
+            SPDLOG_ERROR("transfer OVERFLOW on endpoint {}", trx->bEndpointAddress);
+            break;
         default:
+            diag.cb_other.fetch_add(1, std::memory_order_relaxed);
             SPDLOG_WARN("urb completion with unknown status {}", static_cast<int>(trx->status));
             break;
     }

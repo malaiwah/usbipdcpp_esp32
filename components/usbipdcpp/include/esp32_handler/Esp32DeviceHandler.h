@@ -145,5 +145,38 @@ namespace usbipdcpp
 
         // 端点 MPS 查找表：端点地址 -> max_packet_size
         std::unordered_map<std::uint8_t, std::uint16_t> endpoint_mps_map_;
+
+        // ===== diagnostic counters (diag/transfer-counters branch) =====
+        // Lightweight instrumentation to isolate what's going on under mqtt
+        // pipelined-read load that causes ESP-IDF to fire DEV_GONE. All
+        // atomics so increments from the USB-driver callback thread are
+        // safe. Dumped periodically and on disconnection.
+        struct Counters {
+            std::atomic<uint32_t> submit_ctrl{0};
+            std::atomic<uint32_t> submit_intr_in{0};
+            std::atomic<uint32_t> submit_intr_out{0};
+            std::atomic<uint32_t> submit_bulk{0};
+            std::atomic<uint32_t> submit_iso{0};
+            std::atomic<uint32_t> submit_err{0};           // usb_host_transfer_submit* returned non-OK
+
+            std::atomic<uint32_t> cb_completed{0};
+            std::atomic<uint32_t> cb_error{0};
+            std::atomic<uint32_t> cb_stall{0};
+            std::atomic<uint32_t> cb_canceled{0};
+            std::atomic<uint32_t> cb_no_device{0};
+            std::atomic<uint32_t> cb_timed_out{0};
+            std::atomic<uint32_t> cb_overflow{0};
+            std::atomic<uint32_t> cb_other{0};
+
+            std::atomic<uint32_t> resubmit_attempt{0};     // collateral cancel -> resubmit path
+            std::atomic<uint32_t> resubmit_fail{0};
+
+            std::atomic<uint32_t> pool_fallback{0};        // callback_args_pool exhausted -> new'd one
+            std::atomic<uint32_t> peak_concurrent{0};
+        };
+        Counters diag_;
+        std::atomic<uint32_t> last_dump_sec_{0};
+        void diag_update_peak_concurrent();
+        void diag_dump(const char *reason);
     };
 }
