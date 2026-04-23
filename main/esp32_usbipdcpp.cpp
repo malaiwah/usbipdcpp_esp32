@@ -273,6 +273,18 @@ int thread_main() {
     server.init_client();
     // server.add_device(std::move(mock_mouse));
 
+    // Pin usbipdcpp's internal threads (network IO + session main + session sender)
+    // to core 0, same core as the WiFi driver task. Without this they default to
+    // tskNO_AFFINITY and FreeRTOS will migrate them to core 1 whenever core 0 is
+    // busy with WiFi activity — which means heavy mqtt polling lands them on the
+    // same core as the USB host / client / transfer_callback tasks (already pinned
+    // to core 1 in init_usb_host() and Esp32Server::start()). That cross-contention
+    // is the suspected trigger for the WiFi-load × USB-activity interaction effect
+    // that fires DEV_GONE without any transfer-level error visible to our code.
+    // Pinning network threads to core 0 isolates network processing away from USB.
+    // Thread pinning for usbipdcpp's network/session threads is set up in
+    // Esp32Server's constructor — see Esp32Server.cpp.
+
     asio::ip::tcp::endpoint endpoint{asio::ip::tcp::v4(), listening_port};
     server.start(endpoint);
 

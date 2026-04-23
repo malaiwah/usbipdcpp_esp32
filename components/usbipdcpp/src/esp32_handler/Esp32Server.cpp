@@ -19,6 +19,31 @@ usbipdcpp::Esp32Server::Esp32Server():
     server.register_session_exit_callback([this]() {
         this->on_session_exit();
     });
+
+    // Pin usbipdcpp's internal network/session threads to core 0, same core as
+    // the WiFi driver task (CONFIG_ESP_WIFI_TASK_PINNED_TO_CORE_0=y). Without
+    // this the library's threads default to tskNO_AFFINITY and FreeRTOS
+    // migrates them freely — under heavy WiFi activity they land on core 1
+    // where the USB host / client event / transfer_callback tasks are pinned
+    // (init_usb_host() + Esp32Server::start()), creating scheduler contention
+    // that delays time-critical USB work enough that the ESP32-S3 PHY fires a
+    // spurious DEV_GONE. Pinning network threads to core 0 eliminates that
+    // cross-core contention: all network-side code serializes with WiFi on
+    // core 0; core 1 is USB-only.
+    server.set_before_thread_create_callback([](ThreadPurpose p) {
+        esp_pthread_cfg_t cfg = esp_pthread_get_default_config();
+        cfg.pin_to_core = 0;
+        switch (p) {
+            case ThreadPurpose::NetworkIO:     cfg.thread_name = "usbipd_net_io";      break;
+            case ThreadPurpose::SessionMain:   cfg.thread_name = "usbipd_sess_main";   break;
+            case ThreadPurpose::SessionSender: cfg.thread_name = "usbipd_sess_sender"; break;
+        }
+        esp_pthread_set_cfg(&cfg);
+    });
+    server.set_after_thread_create_callback([](ThreadPurpose, std::thread &) {
+        esp_pthread_cfg_t defaults = esp_pthread_get_default_config();
+        esp_pthread_set_cfg(&defaults);
+    });
 }
 
 void usbipdcpp::Esp32Server::init_client() {
