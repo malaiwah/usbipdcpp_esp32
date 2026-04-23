@@ -19,20 +19,20 @@ usbipdcpp::Esp32DeviceHandler::Esp32DeviceHandler(UsbDevice &handle_device, usb_
 
 usbipdcpp::Esp32DeviceHandler::~Esp32DeviceHandler() = default;
 
-// ========== transfer_handle 操作实现 ==========
+// ========== transfer_handle operation implementations ==========
 
 void* usbipdcpp::Esp32DeviceHandler::alloc_transfer_handle(std::size_t buffer_length, int num_iso_packets, const UsbIpHeaderBasic& header, const SetupPacket& setup_packet) {
-    // 计算实际需要分配的大小
+    // Compute the actual allocation size
     std::size_t actual_buffer_length = buffer_length;
     bool is_control = (header.ep == 0);
     bool is_in = (header.direction == static_cast<std::uint32_t>(UsbIpDirection::In));
 
     if (is_control) {
-        // 控制传输：需要在 buffer 开头留出 setup packet 空间
+        // Control transfer: reserve setup packet space at the start of the buffer
         actual_buffer_length = USB_SETUP_PACKET_SIZE + buffer_length;
     }
     else if (is_in && buffer_length > 0) {
-        // Bulk/Interrupt IN 传输：需要对齐到 MPS
+        // Bulk/Interrupt IN transfer: must be aligned to MPS
         auto it = endpoint_mps_map_.find(static_cast<std::uint8_t>(header.ep | 0x80));
         if (it != endpoint_mps_map_.end() && it->second > 0) {
             std::uint16_t mps = it->second;
@@ -66,7 +66,7 @@ std::size_t usbipdcpp::Esp32DeviceHandler::get_actual_length(void* transfer_hand
 
 std::size_t usbipdcpp::Esp32DeviceHandler::get_read_data_offset(void* transfer_handle) {
     auto* trx = static_cast<usb_transfer_t*>(transfer_handle);
-    // 控制传输使用端点 0（地址 0x00 或 0x80）
+    // Control transfers use endpoint 0 (address 0x00 or 0x80)
     if ((trx->bEndpointAddress & 0x7F) == 0) {
         return USB_SETUP_PACKET_SIZE;  // 8
     }
@@ -74,7 +74,7 @@ std::size_t usbipdcpp::Esp32DeviceHandler::get_read_data_offset(void* transfer_h
 }
 
 std::size_t usbipdcpp::Esp32DeviceHandler::get_write_data_offset(const UsbIpHeaderBasic& header) {
-    // 控制传输 (ep == 0) 需要跳过 setup packet
+    // Control transfers (ep == 0) need to skip the setup packet
     if (header.ep == 0) {
         return USB_SETUP_PACKET_SIZE;
     }
@@ -85,7 +85,7 @@ usbipdcpp::UsbIpIsoPacketDescriptor usbipdcpp::Esp32DeviceHandler::get_iso_descr
     auto* trx = static_cast<usb_transfer_t*>(transfer_handle);
     auto& iso = trx->isoc_packet_desc[index];
     return UsbIpIsoPacketDescriptor{
-        .offset = 0,  // 需要调用方计算
+        .offset = 0,  // Caller must compute
         .length = static_cast<std::uint32_t>(iso.num_bytes),
         .actual_length = static_cast<std::uint32_t>(iso.actual_num_bytes),
         .status = static_cast<std::uint32_t>(trxstat2error(iso.status)),
@@ -110,14 +110,14 @@ void usbipdcpp::Esp32DeviceHandler::on_new_connection(Session &current_session, 
     all_transfer_should_stop = false;
     device_removed_ = false;
 
-    // 构建端点 MPS 查找表
+    // Build endpoint MPS lookup table
     endpoint_mps_map_.clear();
     for (const auto &intf : handle_device.interfaces) {
         for (const auto &ep : intf.endpoints) {
             endpoint_mps_map_[ep.address] = ep.max_packet_size;
         }
     }
-    // 控制端点 0 的 MPS
+    // MPS for control endpoint 0
     if (handle_device.ep0_in.max_packet_size > 0) {
         endpoint_mps_map_[0x80] = handle_device.ep0_in.max_packet_size;
         endpoint_mps_map_[0x00] = handle_device.ep0_in.max_packet_size;
@@ -128,18 +128,18 @@ void usbipdcpp::Esp32DeviceHandler::on_disconnection(error_code &ec) {
     all_transfer_should_stop = true;
 
     if (device_removed_) [[unlikely]] {
-        SPDLOG_WARN("设备已移除，不需要停止传输");
+        SPDLOG_WARN("Device already removed, no need to stop transfers");
         AbstDeviceHandler::on_disconnection(ec);
         return;
     }
 
-    // 取消所有传输
+    // Cancel all transfers
     auto transfers = transfer_tracker_.get_all_transfers();
     for (auto &info: transfers) {
         cancel_endpoint_all_transfers(info.endpoint);
     }
 
-    // 等待所有传输完成
+    // Wait for all transfers to complete
     {
         std::unique_lock lock(transfer_complete_mutex_);
         transfer_complete_cv_.wait(lock, [this]() {
@@ -159,7 +159,7 @@ void usbipdcpp::Esp32DeviceHandler::handle_unlink_seqnum(std::uint32_t unlink_se
 
     transfer_tracker_.with_transfer(unlink_seqnum, [&](auto *info) {
         if (info) {
-            // transfer 还在进行中，在锁保护下标记为 unlinking
+            // Transfer still in flight; mark as unlinking under the lock
             info->is_unlinked = true;
             info->unlink_cmd_seqnum = cmd_seqnum;
             transfer_to_cancel = info->transfer;
@@ -170,8 +170,8 @@ void usbipdcpp::Esp32DeviceHandler::handle_unlink_seqnum(std::uint32_t unlink_se
         cancel_endpoint_all_transfers(transfer_to_cancel->bEndpointAddress);
     }
     else {
-        // 传输已完成，立即发送 ret_unlink
-        SPDLOG_DEBUG("transfer {} 已完成，立即发送 ret_unlink {}", unlink_seqnum, cmd_seqnum);
+        // Transfer already complete, send ret_unlink immediately
+        SPDLOG_DEBUG("transfer {} already complete, sending ret_unlink {} immediately", unlink_seqnum, cmd_seqnum);
         session->submit_ret_unlink(
                 UsbIpResponse::UsbIpRetUnlink::create_ret_unlink(cmd_seqnum, 0));
     }
@@ -192,13 +192,13 @@ void usbipdcpp::Esp32DeviceHandler::handle_control_urb(
 
     auto tweak_ret = tweak_special_requests(setup_packet);
     if (tweak_ret < 0) [[likely]] {
-        // 不需要 tweak，提交 transfer
-        SPDLOG_DEBUG("控制传输 {}，ep addr: {:02x}", ep.direction() == UsbEndpoint::Direction::Out?"Out":"In", ep.address);
+        // No tweak needed, submit the transfer
+        SPDLOG_DEBUG("Control transfer {}, ep addr: {:02x}", ep.direction() == UsbEndpoint::Direction::Out?"Out":"In", ep.address);
 
         auto* trx = static_cast<usb_transfer_t*>(transfer.get());
 
-        // 填充 setup packet 到 buffer 开头
-        // OUT 数据已经被 from_socket 写到 buffer + USB_SETUP_PACKET_SIZE 位置
+        // Fill the setup packet at the beginning of the buffer
+        // OUT data has already been written by from_socket at buffer + USB_SETUP_PACKET_SIZE
         auto* setup_pkt = reinterpret_cast<usb_setup_packet_t *>(trx->data_buffer);
         setup_pkt->bmRequestType = setup_packet.request_type;
         setup_pkt->bRequest = setup_packet.request;
@@ -215,7 +215,7 @@ void usbipdcpp::Esp32DeviceHandler::handle_control_urb(
         callback_args->transfer_type = USB_TRANSFER_TYPE_CTRL;
         callback_args->is_out = setup_packet.is_out();
         callback_args->original_transfer_buffer_length = transfer_buffer_length;
-        callback_args->transfer = std::move(transfer);  // 转移所有权
+        callback_args->transfer = std::move(transfer);  // Transfer ownership
 
         trx->device_handle = native_handle;
         trx->callback = transfer_callback;
@@ -231,9 +231,9 @@ void usbipdcpp::Esp32DeviceHandler::handle_control_urb(
         esp_err_t err = usb_host_transfer_submit_control(host_client_handle, trx);
 
         if (err != ESP_OK) [[unlikely]] {
-            SPDLOG_ERROR("控制传输给设备失败：{}", esp_err_to_name(err));
+            SPDLOG_ERROR("Control transfer to device failed: {}", esp_err_to_name(err));
             transfer_tracker_.remove(seqnum);
-            callback_args->transfer.reset();  // 提前释放
+            callback_args->transfer.reset();  // Release early
             if (!callback_args_pool_.free(callback_args)) {
                 delete callback_args;
             }
@@ -246,8 +246,8 @@ void usbipdcpp::Esp32DeviceHandler::handle_control_urb(
         }
         return;
     }
-    // tweak 成功或失败，都不提交 transfer，发送成功响应
-    // transfer 析构时会自动释放
+    // Whether tweak succeeded or failed, do not submit the transfer; send a success response
+    // The transfer will be released automatically when it goes out of scope
     session->submit_ret_submit(
             UsbIpResponse::UsbIpRetSubmit::create_ret_submit_ok_without_data(seqnum, transfer_buffer_length));
 }
@@ -265,7 +265,7 @@ void usbipdcpp::Esp32DeviceHandler::handle_bulk_transfer(std::uint32_t seqnum, c
 
     bool is_out = !ep.is_in();
 
-    // ESP32 要求批量 IN 传输的 num_bytes 必须是 MPS 的整数倍
+    // ESP32 requires num_bytes for bulk IN transfers to be a multiple of MPS
     std::uint32_t aligned_length = transfer_buffer_length;
     if (!is_out && ep.max_packet_size > 0) {
         std::uint32_t mps = ep.max_packet_size;
@@ -274,9 +274,9 @@ void usbipdcpp::Esp32DeviceHandler::handle_bulk_transfer(std::uint32_t seqnum, c
         }
     }
 
-    LATENCY_TRACK(session->latency_tracker, seqnum, "Esp32DeviceHandler::handle_bulk_transfer进来");
+    LATENCY_TRACK(session->latency_tracker, seqnum, "Esp32DeviceHandler::handle_bulk_transfer entry");
 
-    SPDLOG_DEBUG("块传输 {}，ep addr: {:02x}, len: {}, aligned: {}",
+    SPDLOG_DEBUG("Bulk transfer {}, ep addr: {:02x}, len: {}, aligned: {}",
                  is_out?"Out":"In", ep.address, transfer_buffer_length, aligned_length);
 
     auto* trx = static_cast<usb_transfer_t*>(transfer.get());
@@ -290,7 +290,7 @@ void usbipdcpp::Esp32DeviceHandler::handle_bulk_transfer(std::uint32_t seqnum, c
     callback_args->transfer_type = USB_TRANSFER_TYPE_BULK;
     callback_args->is_out = is_out;
     callback_args->original_transfer_buffer_length = transfer_buffer_length;
-    callback_args->transfer = std::move(transfer);  // 转移所有权
+    callback_args->transfer = std::move(transfer);  // Transfer ownership
 
     trx->device_handle = native_handle;
     trx->callback = transfer_callback;
@@ -309,7 +309,7 @@ void usbipdcpp::Esp32DeviceHandler::handle_bulk_transfer(std::uint32_t seqnum, c
     esp_err_t err = usb_host_transfer_submit(trx);
 
     if (err != ESP_OK) [[unlikely]] {
-        SPDLOG_ERROR("块传输失败，{}", esp_err_to_name(err));
+        SPDLOG_ERROR("Bulk transfer failed: {}", esp_err_to_name(err));
         transfer_tracker_.remove(seqnum);
         callback_args->transfer.reset();
         if (!callback_args_pool_.free(callback_args)) {
@@ -338,7 +338,7 @@ void usbipdcpp::Esp32DeviceHandler::handle_interrupt_transfer(std::uint32_t seqn
 
     bool is_out = !ep.is_in();
 
-    // ESP32 要求中断 IN 传输的 num_bytes 必须是 MPS 的整数倍
+    // ESP32 requires num_bytes for interrupt IN transfers to be a multiple of MPS
     std::uint32_t aligned_length = transfer_buffer_length;
     if (!is_out && ep.max_packet_size > 0) {
         std::uint32_t mps = ep.max_packet_size;
@@ -347,7 +347,7 @@ void usbipdcpp::Esp32DeviceHandler::handle_interrupt_transfer(std::uint32_t seqn
         }
     }
 
-    SPDLOG_DEBUG("中断传输 {}，ep addr: {:02x}, len: {}, aligned: {}",
+    SPDLOG_DEBUG("Interrupt transfer {}, ep addr: {:02x}, len: {}, aligned: {}",
                  is_out?"Out":"In", ep.address, transfer_buffer_length, aligned_length);
 
     auto* trx = static_cast<usb_transfer_t*>(transfer.get());
@@ -361,7 +361,7 @@ void usbipdcpp::Esp32DeviceHandler::handle_interrupt_transfer(std::uint32_t seqn
     callback_args->transfer_type = USB_TRANSFER_TYPE_INTR;
     callback_args->is_out = is_out;
     callback_args->original_transfer_buffer_length = transfer_buffer_length;
-    callback_args->transfer = std::move(transfer);  // 转移所有权
+    callback_args->transfer = std::move(transfer);  // Transfer ownership
 
     trx->device_handle = native_handle;
     trx->callback = transfer_callback;
@@ -375,7 +375,7 @@ void usbipdcpp::Esp32DeviceHandler::handle_interrupt_transfer(std::uint32_t seqn
     esp_err_t err = usb_host_transfer_submit(trx);
 
     if (err != ESP_OK) [[unlikely]] {
-        SPDLOG_ERROR("中断传输失败，{}", esp_err_to_name(err));
+        SPDLOG_ERROR("Interrupt transfer failed: {}", esp_err_to_name(err));
         transfer_tracker_.remove(seqnum);
         callback_args->transfer.reset();
         if (!callback_args_pool_.free(callback_args)) {
@@ -405,7 +405,7 @@ void usbipdcpp::Esp32DeviceHandler::handle_isochronous_transfer(
     }
 
     bool is_out = !ep.is_in();
-    SPDLOG_DEBUG("同步传输 {}，ep addr: {:02x}", is_out?"Out":"In", ep.address);
+    SPDLOG_DEBUG("Isochronous transfer {}, ep addr: {:02x}", is_out?"Out":"In", ep.address);
 
     auto* trx = static_cast<usb_transfer_t*>(transfer.get());
 
@@ -418,7 +418,7 @@ void usbipdcpp::Esp32DeviceHandler::handle_isochronous_transfer(
     callback_args->transfer_type = USB_TRANSFER_TYPE_ISOCHRONOUS;
     callback_args->is_out = is_out;
     callback_args->original_transfer_buffer_length = transfer_buffer_length;
-    callback_args->transfer = std::move(transfer);  // 转移所有权
+    callback_args->transfer = std::move(transfer);  // Transfer ownership
 
     trx->device_handle = native_handle;
     trx->callback = transfer_callback;
@@ -427,13 +427,13 @@ void usbipdcpp::Esp32DeviceHandler::handle_isochronous_transfer(
     trx->num_bytes = transfer_buffer_length;
     trx->flags = get_esp32_transfer_flags(transfer_flags);
 
-    // iso_packet_descriptors 已通过 set_iso_descriptor 设置到 trx 中
+    // iso_packet_descriptors have already been set on trx via set_iso_descriptor
 
     transfer_tracker_.register_transfer(seqnum, trx, ep.address);
 
     esp_err_t err = usb_host_transfer_submit(trx);
     if (err != ESP_OK) [[unlikely]] {
-        SPDLOG_ERROR("同步传输失败，{}", esp_err_to_name(err));
+        SPDLOG_ERROR("Isochronous transfer failed: {}", esp_err_to_name(err));
         transfer_tracker_.remove(seqnum);
         callback_args->transfer.reset();
         if (!callback_args_pool_.free(callback_args)) {
@@ -491,7 +491,7 @@ esp_err_t usbipdcpp::Esp32DeviceHandler::sync_control_transfer(const SetupPacket
     auto err = usb_host_transfer_alloc(USB_SETUP_PACKET_SIZE, 0, &transfer);
     {
         if (err != ESP_OK) {
-            SPDLOG_ERROR("无法申请transfer");
+            SPDLOG_ERROR("Failed to allocate transfer");
             goto error_occurred;
         }
         auto setup_pkt = reinterpret_cast<usb_setup_packet_t *>(transfer->data_buffer);
@@ -541,7 +541,7 @@ int usbipdcpp::Esp32DeviceHandler::tweak_clear_halt_cmd(const SetupPacket &setup
     else {
         SPDLOG_DEBUG("tweak_clear_halt_cmd done: endp {}", target_endp);
     }
-    return err; // 返回 0 表示成功，正数表示错误
+    return err; // 0 means success; positive values indicate an error
 }
 
 int usbipdcpp::Esp32DeviceHandler::tweak_set_interface_cmd(const SetupPacket &setup_packet) {
@@ -549,35 +549,35 @@ int usbipdcpp::Esp32DeviceHandler::tweak_set_interface_cmd(const SetupPacket &se
     uint16_t alternate = setup_packet.value;
 
     SPDLOG_DEBUG("set_interface: inf {} alt {}", interface, alternate);
-    SPDLOG_ERROR("不支持的控制传输 set_interface");
-    ESP_LOGE(TAG, "不支持的控制传输 set_interface");
+    SPDLOG_ERROR("Unsupported control transfer: set_interface");
+    ESP_LOGE(TAG, "Unsupported control transfer: set_interface");
 
-    // ESP-IDF 暂不支持动态切换 alternate setting
+    // ESP-IDF does not yet support switching alternate settings dynamically
     return ESP_OK;
 }
 
 int usbipdcpp::Esp32DeviceHandler::tweak_set_configuration_cmd(const SetupPacket &setup_packet) {
     SPDLOG_DEBUG("tweak_set_configuration_cmd");
 
-    // 不可以set_configuration，会device_busy
-    // usbipd-libusb 返回 -1，表示不处理这个命令，继续正常提交 transfer
+    // Cannot set_configuration — it would cause device_busy
+    // usbipd-libusb returns -1 to indicate "do not handle this command, continue submitting the transfer normally"
     return -1;
 }
 
 int usbipdcpp::Esp32DeviceHandler::tweak_reset_device_cmd(const SetupPacket &setup_packet) {
     SPDLOG_DEBUG("tweak_reset_device_cmd");
-    SPDLOG_ERROR("不支持的控制传输reset_device");
-    ESP_LOGE(TAG, "不支持的控制传输reset_device");
+    SPDLOG_ERROR("Unsupported control transfer: reset_device");
+    ESP_LOGE(TAG, "Unsupported control transfer: reset_device");
 
-    // 参考 usbipd-libusb：不执行 reset
+    // Following usbipd-libusb: do not perform a reset
     return 0;
 }
 
 int usbipdcpp::Esp32DeviceHandler::tweak_special_requests(const SetupPacket &setup_packet) {
-    // 返回值：
-    // -1: 不需要 tweak，应该提交 transfer
-    //  0: tweak 成功，不需要提交 transfer
-    // >0: tweak 失败（esp 错误码），不需要提交 transfer
+    // Return values:
+    // -1: no tweak needed, should submit transfer
+    //  0: tweak succeeded, no transfer submission needed
+    // >0: tweak failed (esp error code), no transfer submission needed
     if (setup_packet.is_clear_halt_cmd()) {
         return tweak_clear_halt_cmd(setup_packet);
     }
@@ -590,8 +590,8 @@ int usbipdcpp::Esp32DeviceHandler::tweak_special_requests(const SetupPacket &set
     else if (setup_packet.is_reset_device_cmd()) {
         return tweak_reset_device_cmd(setup_packet);
     }
-    SPDLOG_DEBUG("不需要调整包");
-    return -1; // 不需要 tweak
+    SPDLOG_DEBUG("No packet tweak needed");
+    return -1; // No tweak needed
 }
 
 uint8_t usbipdcpp::Esp32DeviceHandler::get_esp32_transfer_flags(uint32_t in) {
@@ -646,10 +646,10 @@ void usbipdcpp::Esp32DeviceHandler::transfer_callback(usb_transfer_t *trx) {
     auto *callback_arg = static_cast<esp32_callback_args *>(trx->context);
 
     LATENCY_TRACK(callback_arg->handler->session->latency_tracker, callback_arg->seqnum,
-                  "Esp32DeviceHandler::transfer_callback调用");
+                  "Esp32DeviceHandler::transfer_callback invoked");
 
-    // 先用 with_transfer 只读取 is_unlinked 信息，不移除
-    // 因为 ESP32 取消端点时会取消该端点所有 transfer，可能需要重新提交
+    // Use with_transfer to only read is_unlinked info without removing the entry
+    // ESP32 cancels all transfers on an endpoint when cancelling, so we may need to resubmit
     bool is_unlinked = false;
     std::uint32_t unlink_cmd_seqnum = 0;
 
@@ -660,14 +660,14 @@ void usbipdcpp::Esp32DeviceHandler::transfer_callback(usb_transfer_t *trx) {
         }
     });
 
-    // 如果断连了，直接清理并返回（不发送响应）
+    // If disconnected, clean up and return without sending a response
     if (callback_arg->handler->all_transfer_should_stop) [[unlikely]] {
         callback_arg->handler->transfer_tracker_.remove(callback_arg->seqnum);
         if (callback_arg->handler->transfer_tracker_.concurrent_count() == 0) {
             std::lock_guard lock(callback_arg->handler->transfer_complete_mutex_);
             callback_arg->handler->transfer_complete_cv_.notify_one();
         }
-        // 清理并返回
+        // Clean up and return
         callback_arg->transfer.reset();
         if (!callback_arg->handler->callback_args_pool_.free(callback_arg)) {
             delete callback_arg;
@@ -675,7 +675,7 @@ void usbipdcpp::Esp32DeviceHandler::transfer_callback(usb_transfer_t *trx) {
         return;
     }
 
-    // status 检查
+    // status check
     switch (trx->status) {
         case USB_TRANSFER_STATUS_COMPLETED:
             /* OK */
@@ -684,26 +684,26 @@ void usbipdcpp::Esp32DeviceHandler::transfer_callback(usb_transfer_t *trx) {
             SPDLOG_ERROR("transfer error on endpoint {}", trx->bEndpointAddress);
             break;
         case USB_TRANSFER_STATUS_CANCELED: {
-            // ESP32 USB Host 取消端点传输时会取消该端点上所有传输
-            // 如果不是被 unlink 的，需要重新提交，不移除 tracker 记录
+            // ESP32 USB Host cancels all transfers on an endpoint when cancelling one
+            // If this one was not unlinked, we need to resubmit; do not remove the tracker entry
             if (!is_unlinked) {
-                // 取消的不是自己，重新提交自己
+                // We weren't the one cancelled — resubmit ourselves
                 trx->status = USB_TRANSFER_STATUS_COMPLETED;
                 esp_err_t err;
                 {
                     std::shared_lock lock(callback_arg->handler->endpoint_cancellation_mutex);
                     if (callback_arg->transfer_type == USB_TRANSFER_TYPE_CTRL) {
-                        SPDLOG_TRACE("尝试重新提交控制传输");
+                        SPDLOG_TRACE("Resubmitting control transfer");
                         err = usb_host_transfer_submit_control(callback_arg->handler->host_client_handle, trx);
                     }
                     else {
-                        SPDLOG_TRACE("尝试重新提交非控制传输");
+                        SPDLOG_TRACE("Resubmitting non-control transfer");
                         err = usb_host_transfer_submit(trx);
                     }
                 }
                 if (err != ESP_OK) {
-                    SPDLOG_ERROR("seqnum为{}的传输重新提交失败：{}", callback_arg->seqnum, esp_err_to_name(err));
-                    // 重新提交失败，需要从 tracker 移除
+                    SPDLOG_ERROR("Resubmit failed for seqnum {}: {}", callback_arg->seqnum, esp_err_to_name(err));
+                    // Resubmit failed, must remove from tracker
                     callback_arg->handler->transfer_tracker_.remove(callback_arg->seqnum);
                     callback_arg->handler->session->submit_ret_submit(
                             UsbIpResponse::UsbIpRetSubmit::create_ret_submit_epipe_without_data(
@@ -713,7 +713,7 @@ void usbipdcpp::Esp32DeviceHandler::transfer_callback(usb_transfer_t *trx) {
                         delete callback_arg;
                     }
                 }
-                // 重新提交成功，传输仍在 tracker 中，直接返回
+                // Resubmit succeeded; transfer is still in the tracker, return directly
                 return;
             }
             SPDLOG_INFO("transfer canceled on endpoint {}", trx->bEndpointAddress);
@@ -730,15 +730,15 @@ void usbipdcpp::Esp32DeviceHandler::transfer_callback(usb_transfer_t *trx) {
             SPDLOG_WARN("urb completion with unknown status {}", static_cast<int>(trx->status));
             break;
     }
-    SPDLOG_DEBUG("esp32传输了{}个字节", trx->actual_num_bytes);
+    SPDLOG_DEBUG("esp32 transferred {} bytes", trx->actual_num_bytes);
 
-    // 发送响应之前，从 tracker 中移除传输
+    // Before sending the response, remove the transfer from the tracker
     callback_arg->handler->transfer_tracker_.remove(callback_arg->seqnum);
 
-    // 计算 actual_length
+    // Compute actual_length
     std::uint32_t actual_length = trx->actual_num_bytes;
 
-    // 控制传输 IN：减去 setup packet 大小
+    // Control transfer IN: subtract setup packet size
     bool is_control = (trx->bEndpointAddress & 0x7F) == 0;
     if (!callback_arg->is_out && is_control) {
         if (actual_length > USB_SETUP_PACKET_SIZE) {
@@ -748,7 +748,7 @@ void usbipdcpp::Esp32DeviceHandler::transfer_callback(usb_transfer_t *trx) {
         }
     }
 
-    // ISO 传输：计算所有 iso packet 的 actual_length 之和
+    // ISO transfer: sum actual_length across all iso packets
     if (trx->num_isoc_packets > 0 && !callback_arg->is_out) {
         std::uint32_t iso_actual = 0;
         for (int i = 0; i < trx->num_isoc_packets; i++) {
@@ -758,39 +758,39 @@ void usbipdcpp::Esp32DeviceHandler::transfer_callback(usb_transfer_t *trx) {
     }
 
     if (!is_unlinked) [[likely]] {
-        // 发送 ret_submit
+        // Send ret_submit
         UsbIpResponse::UsbIpRetSubmit ret;
         if (callback_arg->is_out) {
-            // OUT 传输：无数据阶段
+            // OUT transfer: no data stage
             ret = UsbIpResponse::UsbIpRetSubmit::create_ret_submit_with_status_and_no_data(
                     callback_arg->seqnum,
                     trxstat2error(trx->status),
                     actual_length
                     );
-            // OUT 传输：释放 transfer
+            // OUT transfer: release the transfer
             callback_arg->transfer.reset();
         }
         else {
-            // IN 传输：有数据，转移所有权
+            // IN transfer: has data, transfer ownership
             ret = UsbIpResponse::UsbIpRetSubmit::create_ret_submit(
                     callback_arg->seqnum,
                     trxstat2error(trx->status),
                     actual_length,
                     0,  // start_frame
                     trx->num_isoc_packets,
-                    std::move(callback_arg->transfer)  // 转移所有权
+                    std::move(callback_arg->transfer)  // Transfer ownership
                     );
         }
 
-        SPDLOG_DEBUG("esp32传输actual_length为{}个字节", actual_length);
+        SPDLOG_DEBUG("esp32 transferred actual_length {} bytes", actual_length);
 
         LATENCY_TRACK(callback_arg->handler->session->latency_tracker, callback_arg->seqnum,
                       "Esp32DeviceHandler::transfer_callback submit_ret_submit");
         callback_arg->handler->session->submit_ret_submit(std::move(ret));
     }
     else {
-        // unlink 情况：发送 ret_unlink
-        LATENCY_TRACK_END_MSG(callback_arg->handler->session->latency_tracker, unlink_cmd_seqnum, "被unlink");
+        // unlink case: send ret_unlink
+        LATENCY_TRACK_END_MSG(callback_arg->handler->session->latency_tracker, unlink_cmd_seqnum, "was unlinked");
 
         callback_arg->handler->session->submit_ret_unlink(
                 UsbIpResponse::UsbIpRetUnlink::create_ret_unlink(
@@ -798,12 +798,12 @@ void usbipdcpp::Esp32DeviceHandler::transfer_callback(usb_transfer_t *trx) {
                         trxstat2error(trx->status)
                         )
                 );
-        // unlink 情况：释放 transfer
+        // unlink case: release the transfer
         callback_arg->transfer.reset();
     }
 
-    // 释放 callback_arg
-    // TransferHandle 已被转移或重置，可以安全归还到池
+    // Release callback_arg
+    // TransferHandle has been moved or reset, so it is safe to return to the pool
     if (!callback_arg->handler->callback_args_pool_.free(callback_arg)) {
         delete callback_arg;
     }
