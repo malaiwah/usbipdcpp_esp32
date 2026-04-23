@@ -113,6 +113,24 @@ void start_always_try_connecting_to_wifi() {
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wifi_config));
     ESP_ERROR_CHECK(esp_wifi_start());
 
+    // Diagnostic: clamp WiFi TX power. 0.25 dBm units, range [8, 84] = [2, 21] dBm.
+    //   80 = 20 dBm (default, full power)
+    //   40 = 10 dBm (mid)
+    //    8 =  2 dBm (minimum — ~18 dB below default, for EMI-isolation tests)
+    // Override at build time: idf.py build -DWIFI_MAX_TX_POWER_QUARTER_DBM=<n>
+#ifndef WIFI_MAX_TX_POWER_QUARTER_DBM
+#define WIFI_MAX_TX_POWER_QUARTER_DBM 8
+#endif
+    {
+        int8_t desired = WIFI_MAX_TX_POWER_QUARTER_DBM;
+        esp_err_t err = esp_wifi_set_max_tx_power(desired);
+        int8_t actual = desired;
+        esp_wifi_get_max_tx_power(&actual);
+        ESP_LOGI(TAG, "WiFi max TX power: requested=%d (0.25 dBm units, %.2f dBm) "
+                       "actual=%d (%.2f dBm) err=%s",
+                 desired, desired * 0.25, actual, actual * 0.25, esp_err_to_name(err));
+    }
+
     ESP_LOGI(TAG, "wifi_init_sta finished.");
 }
 
